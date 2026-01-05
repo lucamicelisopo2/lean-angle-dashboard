@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Motorcycle Dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<!-- Chart -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<!-- Leaflet -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<link rel="manifest" href="manifest.json">
+
+<script>
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("service-worker.js");
+}
+</script>
+
+
+<style>
+body {
+    background: #111;
+    color: #fff;
+    font-family: Arial, sans-serif;
+    text-align: center;
+    margin: 0;
+    padding: 10px;
+}
+
+button {
+    padding: 10px 14px;
+    margin: 6px;
+    font-size: 15px;
+    border-radius: 6px;
+    border: none;
+    cursor: pointer;
+}
+
+canvas { max-width: 100%; }
+
+.page { display: none; }
+.page.active { display: block; }
+
+#angleDisplay { font-size: 28px; }
+#maxDisplay { font-size: 16px; }
+
+#map {
+    height: 300px;
+    margin-top: 10px;
+    border-radius: 10px;
+}
+
+.big {
+    font-size: 32px;
+    margin: 10px 0;
+}
+</style>
+</head>
+
+<body>
+
+<h2>🏍 Motorcycle Dashboard</h2>
+
+<!-- NAV -->
+<div>
+    <button onclick="showPage('leanPage')">Lean</button>
+    <button onclick="showPage('gpsPage')">GPS</button>
+</div>
+
+<!-- ================= LEAN PAGE ================= -->
+<div id="leanPage" class="page active">
+
+<canvas id="gauge" width="320" height="190"></canvas>
+
+<div id="angleDisplay">0.0°</div>
+<div id="maxDisplay">⬅ Max Left: 0.0° | ➡ Max Right: 0.0°</div>
+
+<div>
+    <button onclick="start()">▶ Start</button>
+    <button onclick="stop()">⏹ Stop</button>
+    <button onclick="exportCSV()">Export CSV</button>
+    <button onclick="toggleChart()">Show Chart</button>
+</div>
+
+<div id="chartContainer" style="display:none;">
+    <canvas id="leanChart"></canvas>
+</div>
+
+</div>
+
+<!-- ================= GPS PAGE ================= -->
+<div id="gpsPage" class="page">
+
+<div class="big" id="speed">0 km/h</div>
+<div id="coords">Lat: -- | Lon: --</div>
+
+<div id="map"></div>
+
+</div>
+
+<script>
+/* ================= PAGE SWITCH ================= */
+function showPage(id) {
+    document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
+    document.getElementById(id).classList.add("active");
+    if (id === "gpsPage") initMap();
+}
+
+/* ================= LEAN DASHBOARD ================= */
+const gauge = document.getElementById("gauge");
+const ctx = gauge.getContext("2d");
+
+let running = false;
+let leanAngle = 0;
+let maxLeft = 0;
+let maxRight = 0;
+let dataLog = [];
+let chart = null;
+let startTime = 0;
+
+function toRad(deg) {
+    return Math.PI * 1.5 + (deg / 60) * (Math.PI / 2);
+}
+
+function drawGauge(angle) {
+    ctx.clearRect(0, 0, gauge.width, gauge.height);
+    const cx = gauge.width / 2, cy = gauge.height, r = 135;
+
+    function arc(f, t, c) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, toRad(f), toRad(t));
+        ctx.strokeStyle = c;
+        ctx.lineWidth = 20;
+        ctx.stroke();
+    }
+
+    arc(-60,-30,"red");
+    arc(-30,-15,"yellow");
+    arc(-15,15,"green");
+    arc(15,30,"yellow");
+    arc(30,60,"red");
+
+    const a = toRad(Math.max(-60, Math.min(60, angle)));
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + r*Math.cos(a), cy + r*Math.sin(a));
+    ctx.strokeStyle = "white";
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, 6, 0, Math.PI*2);
+    ctx.fillStyle = "white";
+    ctx.fill();
+}
+
+function handleOrientation(e) {
+    if (!running) return;
+    leanAngle = Math.max(-60, Math.min(60, e.gamma || 0));
+
+    if (leanAngle < 0) maxLeft = Math.max(maxLeft, Math.abs(leanAngle));
+    else maxRight = Math.max(maxRight, leanAngle);
+
+    angleDisplay.innerText = leanAngle.toFixed(1) + "°";
+    maxDisplay.innerText = `⬅ Max Left: ${maxLeft.toFixed(1)}° | ➡ Max Right: ${maxRight.toFixed(1)}°`;
+
+    drawGauge(leanAngle);
+
+    const t = ((Date.now()-startTime)/1000).toFixed(2);
+    dataLog.push({time:t, angle:leanAngle});
+    if (chart) {
+        chart.data.labels.push(t);
+        chart.data.datasets[0].data.push(leanAngle);
+        chart.update();
+    }
+}
+
+function start() {
+    if (running) return;
+    running = true;
+    startTime = Date.now();
+    dataLog = [];
+    maxLeft = maxRight = 0;
+
+    if (typeof DeviceOrientationEvent?.requestPermission === "function") {
+        DeviceOrientationEvent.requestPermission().then(p => {
+            if (p === "granted") window.addEventListener("deviceorientation", handleOrientation);
+        });
+    } else {
+        window.addEventListener("deviceorientation", handleOrientation);
+    }
+}
+
+function stop() {
+    running = false;
+    window.removeEventListener("deviceorientation", handleOrientation);
+}
+
+function exportCSV() {
+    let csv = "time,lean\n";
+    dataLog.forEach(d => csv += `${d.time},${d.angle}\n`);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv]));
+    a.download = "lean.csv";
+    a.click();
+}
+
+function toggleChart() {
+    chartContainer.style.display = chartContainer.style.display==="none"?"block":"none";
+    if (!chart) {
+        chart = new Chart(leanChart, {
+            type:"line",
+            data:{labels:[],datasets:[{
+                data:[],
+                borderColor:"white",
+                borderWidth:1,
+                tension:0.2,
+                fill:false
+            }]},
+            options:{scales:{y:{min:-60,max:60}}}
+        });
+    }
+}
+
+drawGauge(0);
+
+/* ================= GPS PAGE ================= */
+let map, marker, watchId;
+
+function initMap() {
+    if (map) return;
+
+    map = L.map("map").setView([0,0], 15);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19
+    }).addTo(map);
+
+    marker = L.marker([0,0]).addTo(map);
+
+    watchId = navigator.geolocation.watchPosition(pos => {
+        const lat = pos.coords.latitude;
+        const lon = pos.coords.longitude;
+        const speed = pos.coords.speed ? (pos.coords.speed * 3.6).toFixed(1) : 0;
+
+        speedEl.innerText = `${speed} km/h`;
+        coords.innerText = `Lat: ${lat.toFixed(5)} | Lon: ${lon.toFixed(5)}`;
+
+        marker.setLatLng([lat, lon]);
+        map.setView([lat, lon], 17);
+    }, null, { enableHighAccuracy:true });
+}
+
+const speedEl = document.getElementById("speed");
+const coords = document.getElementById("coords");
+</script>
+
+</body>
+</html>
